@@ -743,11 +743,10 @@ mod tests {
     /// A stand-in `emacsclient`: logs each call, optionally sleeps, then
     /// prints one response for shell pid 20 the way emacsclient quotes it.
     fn fake_emacsclient(dir: &Path, sleep: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("fake-emacsclient");
-        fs::write(
+        write_executable(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\n\
                  echo call >> '{calls}'\n\
                  sleep {sleep}\n\
@@ -756,10 +755,28 @@ mod tests {
                 calls = dir.join("calls").display(),
                 done = dir.join("done").display(),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         script
+    }
+
+    /// Writes an executable from a child process. Written from this process,
+    /// a test thread forking concurrently would inherit the open file until
+    /// its exec, and running the script meanwhile fails with ETXTBSY.
+    fn write_executable(path: &Path, contents: &str) {
+        use std::io::Write;
+        let mut child = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
     }
 
     fn line_count(path: &Path) -> usize {
