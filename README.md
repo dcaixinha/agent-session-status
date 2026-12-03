@@ -36,6 +36,7 @@ Live OpenCode, Claude Code, and Codex session state for Ironbar and Waybar. Prov
 - [Command Reference](#command-reference)
 - [State and Lifecycle](#state-and-lifecycle)
 - [Hyprland Workspaces](#hyprland-workspaces)
+- [Click to focus](#click-to-focus)
 - [Architecture](#architecture)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
@@ -48,11 +49,11 @@ Live OpenCode, Claude Code, and Codex session state for Ironbar and Waybar. Prov
 - A stable Rust toolchain with Rust edition 2024 support.
 - Ironbar 0.19 or Waybar 0.15 (tested); compatibility with other releases is unverified.
 - Font Awesome 7 Free for the default status glyphs.
-- At least one supported provider CLI: OpenCode, Claude Code, or Codex.
+- At least one supported provider CLI: OpenCode 2, Claude Code, or Codex.
 - Optional: `notify-send` for notifications, and `pw-play` or `paplay` for audio.
 - Optional: Hyprland and `hyprctl`; Ironbar can also provide workspace-label mappings automatically.
 
-No provider CLI minimum version is claimed. Provider hook and plugin interfaces can change; compare the supplied integration snippets with the documentation installed with your provider.
+The OpenCode plugin uses the OpenCode 2 plugin API (tested with 2.4.2) and does not load in OpenCode 1; see [OpenCode](#opencode). No other provider CLI minimum version is claimed. Provider hook and plugin interfaces can change; compare the supplied integration snippets with the documentation installed with your provider.
 
 ## Quick Start
 
@@ -64,12 +65,14 @@ After the first stable release is published, install the source-built package wi
 paru -S agent-session-status
 ```
 
-The package installs the binary, OpenCode images, completion sound, provider integration fragments, bar examples, documentation, and license notices under `/usr` using standard Arch paths. It does not modify files in your home directory. Provider setup remains manual:
+The package installs the binary, OpenCode images, completion sound, provider integration fragments, bar examples, documentation, and license notices under `/usr` using standard Arch paths. It does not modify files in your home directory. Provider setup remains manual. For OpenCode 2, link the plugin directory into the global plugin directory, which OpenCode discovers automatically. The first command removes a single-file link left by an earlier setup, so that only one copy loads:
 
 ```sh
-mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"
-ln -s /usr/share/agent-session-status/integrations/opencode/agent-session-status.ts \
-  "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/agent-session-status.ts"
+plugins="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"
+mkdir -p "$plugins"
+[ -L "$plugins/agent-session-status.ts" ] && rm "$plugins/agent-session-status.ts"
+ln -s /usr/share/agent-session-status/integrations/opencode/agent-session-status \
+  "$plugins/agent-session-status"
 ```
 
 Merge the Claude and Codex fragments from `/usr/share/agent-session-status/integrations/` rather than replacing existing provider configuration. Ironbar and Waybar examples are installed under `/usr/share/doc/agent-session-status/examples/`.
@@ -90,7 +93,7 @@ The installer builds a release binary and creates these symlinks:
 |---|---|
 | `~/.local/bin/agent-session-status` | `target/release/agent-session-status` |
 | `${XDG_DATA_HOME:-~/.local/share}/agent-session-status/*` | OpenCode SVGs, its license, and `assets/agent-complete.wav` |
-| `${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/agent-session-status.ts` | OpenCode plugin |
+| `${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/agent-session-status` | OpenCode 2 plugin directory (replaces an older `agent-session-status.ts` link) |
 
 The checkout must remain at the same path after installation because these are symlinks. Moving or deleting it breaks the installed binary, assets, and plugin. Re-run `./install.sh` from the new location if you intentionally move the checkout.
 
@@ -103,7 +106,7 @@ agent-session-status --version
 
 #### 2. Connect providers
 
-- OpenCode is connected by the installer. Restart OpenCode.
+- OpenCode 2 is connected by the installer. Restart the OpenCode server (for the background service, `opencode service restart`) if the plugin is not picked up automatically.
 - For Claude Code, merge [`integrations/claude/settings.json`](integrations/claude/settings.json) into `~/.claude/settings.json`, preserving existing hooks, then restart active sessions.
 - For Codex, merge [`integrations/codex/hooks.json`](integrations/codex/hooks.json) into `~/.codex/hooks.json`, preserving existing hooks. Review and trust the commands through Codex's `/hooks` interface.
 
@@ -136,9 +139,28 @@ Substitute the provider you configured. `active` exits nonzero until a visible s
 
 ### OpenCode
 
-`install.sh` links the TypeScript plugin into `${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/`. The plugin forwards creation, update, deletion, status/idle, permission, and question events. It records OpenCode child sessions as subagents when creation metadata includes a parent.
+[`integrations/opencode/agent-session-status/`](integrations/opencode/agent-session-status/) is an OpenCode 2 plugin directory with two parts:
+- `index.ts` runs in the OpenCode server and forwards session events.
+- `tui.ts` runs inside every terminal client connected to that server and reports which sessions the client shows.
 
-OpenCode has the richest coverage here: explicit permission and question replies clear the matching pending request. Restart OpenCode after installing or changing the plugin.
+OpenCode 2 discovers plugin directories placed directly in `${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/` (global) or a project's `.opencode/plugins/`, so `install.sh` links the directory there. The same directory can also be listed under `plugins` in `opencode.json`. Clients load the TUI parts of the plugins their server loads, so no client configuration is needed.
+
+The server part subscribes to the server event stream and forwards session creation, move, and deletion; execution start and end (`session.execution.*`, plus `session.status`/`session.idle` when emitted); permission requests and replies; and form creation, reply, and cancellation. OpenCode 2 asks questions through forms. Raw events are passed to `agent-session-status event opencode`, which reads OpenCode 2's `data` payloads as well as OpenCode 1's `properties` payloads. Child sessions are recorded as subagents when `session.created` includes a parent. Many OpenCode 2 events carry no location. The plugin remembers each session's directory from its creation. The first time it sees an event for a session whose creation it missed, such as a session that existed before the plugin loaded, it looks the session up once and forwards a reconstructed `session.created` with the directory and parent. A session whose directory is still unknown is labelled by its session ID. OpenCode 2 runs one plugin instance per loaded location, and each instance receives the whole server stream, so the instances share one queue that forwards each event ID once and in order.
+
+OpenCode has the richest coverage here: explicit permission and form replies clear the matching pending request, and any pending request shows the session as waiting. OpenCode 2 reloads plugins when files under its config directories change. If a change is not picked up, restart the OpenCode server (`opencode service restart` for the background service).
+
+OpenCode 1 is no longer supported: V1 plugins do not run in OpenCode 2, and this V2 plugin does not run in OpenCode 1. OpenCode 1 users should stay on agent-session-status 0.1.3, whose plugin targets the V1 API.
+
+With a shared OpenCode 2 server, such as `opencode serve --service`, every session runs inside the server process rather than in the terminal or Emacs buffer showing it. Sessions therefore stay alive as long as the server process does; restarting the server prunes all of its sessions, and the plugin re-adds them on their next event.
+
+The server process has no window, so [workspace and Emacs labels](#hyprland-workspaces) come from the clients instead:
+- **What the TUI part reports:** about every half second it checks the client's open tabs and front session. On a change, and every 30 seconds, it runs `agent-session-status client opencode`.
+- **How the client is identified:** the CLI identifies the client from its own `/proc` ancestry, the nearest `opencode` process, and records it with its process-start ticks. It forgets the client when the client exits or that process is gone.
+- **Which client labels a session:** the client showing the session in front, then the client that reported most recently, then a client showing the session's root.
+- **Without a client:** sessions fall back to the server's own ancestry, which usually has no label for a background service.
+- **Clients of other servers:** a TUI started with `--server URL` also reports that URL. A [snapshot](#remote-snapshots) session published with the same `endpoint` is then located and focused through that TUI, for example a remote machine's OpenCode reached through an SSH tunnel.
+
+A session can also be [focused](#click-to-focus): the TUI part watches a private request file in the state directory and switches its tab to the requested session.
 
 ### Claude Code
 
@@ -223,15 +245,7 @@ Merge that property into the existing bar object rather than replacing the whole
 
 For Claude or Codex, copy the module and replace both the module key and every provider argument. Copy the matching CSS selector as well. The initial Waybar integration uses provider text or configured glyphs rather than SVG groups; keep the provider name enabled so each module remains identifiable.
 
-Hovering shows the JSON-provided Pango tooltip. Waybar has no equivalent to Ironbar's dynamic custom popup. To add a user-selected click action, insert an `on-click` command into the module after replacing the placeholder:
-
-```json
-{
-  "on-click": "your-command-here"
-}
-```
-
-Waybar runs that value as a shell command. The project does not choose a terminal, launcher, or notification UI on the user's behalf.
+Hovering shows the JSON-provided Pango tooltip. The example's `on-click` runs `agent-session-status pick --provider opencode`, which focuses the session's window (see [Click to focus](#click-to-focus)). Waybar runs that value as a shell command; replace it, or add `--emacs` as on `watch`, to suit your setup.
 
 The module receives one primary class representing the highest effective visible state: `waiting`, `working`, or `idle`. It also receives `mixed` when visible main sessions do not all share one state, and `empty` when no session is visible. [`examples/waybar-style.css`](examples/waybar-style.css) demonstrates selectors for those classes. Inline Pango markup still colors mixed fractions and individual labels.
 
@@ -249,10 +263,13 @@ Use the same output format with `--source` and `--group-source` for one provider
     "tooltip": true,
     "hide-empty-text": true,
     "exec-on-event": false,
-    "restart-interval": 2
+    "restart-interval": 2,
+    "on-click": "agent-session-status pick --source remote-lab"
   }
 }
 ```
+
+The `on-click` focuses a remote session through a local client connected to its `endpoint` (see [Click to focus](#click-to-focus)); sessions without one are reported as not open locally.
 
 Add `custom/agent-session-remote-lab` to a Waybar module array and substitute the snapshot source. Add `--provider` to restrict the group to one provider. `AGENT_SESSION_STATUS_SOURCE_LABEL` remains trusted Pango markup; use only a controlled value.
 
@@ -337,7 +354,11 @@ Idle alerts are disabled by default. Create `${XDG_CONFIG_HOME:-~/.config}/agent
     "include_subagents": false,
     "sound_file": null,
     "respect_dnd": true,
-    "dnd_command": []
+    "dnd_command": [],
+    "focus_action": false
+  },
+  "focus": {
+    "picker": ["fuzzel", "--dmenu"]
   }
 }
 ```
@@ -355,7 +376,7 @@ The store compares effective state immediately before and after one locked event
 - Every eligible transition in one transaction is deduplicated by session key, then batched into one notification and one sound.
 - Scope and subagent filters are applied after transition detection and before delivery.
 
-Notifications execute `notify-send` with an app name, normal urgency, and a plain-text summary. Sound uses the bundled short robotic completion sound, separately released under CC0 1.0. Set `sound_file` to an absolute path, a `~/` path, or a path relative to the alert config directory. Playback tries `pw-play`, then `paplay`, in the background.
+Notifications execute `notify-send` with an app name, normal urgency, and a plain-text summary. With `focus_action: true`, a notification about local sessions gets one "Go to session" action per session. A detached `agent-session-status` helper waits for the choice and then [focuses](#click-to-focus) that session; it needs a notification daemon that supports actions. Notifications that include remote sessions get no action. Sound uses the bundled short robotic completion sound, separately released under CC0 1.0. Set `sound_file` to an absolute path, a `~/` path, or a path relative to the alert config directory. Playback tries `pw-play`, then `paplay`, in the background.
 
 `dnd_command` is an argv array, not a shell string: its first item is the executable and remaining items are literal arguments. When sound and `respect_dnd` are enabled, trimmed case-insensitive output `true`, `1`, `yes`, or `on` suppresses sound. A nonzero exit, spawn/read failure, or the two-second timeout also suppresses sound. Empty `dnd_command` means DND cannot be detected and sound is allowed. DND does not suppress notification submission.
 
@@ -420,6 +441,7 @@ remote-session-producer | agent-session-status snapshot
 | `sessions[].provider` | Yes | `opencode`, `claude`, or `codex`. |
 | `sessions[].status` | Yes | `idle`, `working`, or `waiting`. |
 | `sessions[].cwd` | Yes | String displayed as the working directory. |
+| `sessions[].endpoint` | No | Local `http://` or `https://` URL where the session's server is reachable from this machine, such as an SSH tunnel. A local client connected to that URL locates and focuses the session (see [Click to focus](#click-to-focus)). Normalized by trimming whitespace and trailing `/`; invalid URLs reject the snapshot. |
 
 Invalid payloads fail before mutating the store. Unknown JSON fields are currently ignored; producers should not rely on them being retained.
 
@@ -433,7 +455,7 @@ Invalid payloads fail before mutating the store. Unknown JSON fields are current
 | Previously known instance is omitted from `instances` | Remove it immediately for this source. |
 | Different source or local sessions exist | Leave them unchanged. |
 
-Expired imported sessions are pruned whenever state is loaded or updated; `watch` forces a load every 10 seconds, so an otherwise quiet bar drops expired data within that cadence. Imported sessions are always main sessions with no PID, process-start identity, pending-request set, or Hyprland workspace association. Producers must calculate effective status themselves and publish `waiting` directly.
+Expired imported sessions are pruned whenever state is loaded or updated; `watch` forces a load every 10 seconds, so an otherwise quiet bar drops expired data within that cadence. Imported sessions are always main sessions with no PID, process-start identity, or pending-request set. They have a workspace association only through a local client connected to their `endpoint`. Producers must calculate effective status themselves and publish `waiting` directly.
 
 Filtering composes:
 
@@ -453,11 +475,14 @@ Grouped output uses all selected sessions, the highest status, and `(N)` or `(hi
 | Command | Options / input | Output and exit behavior |
 |---|---|---|
 | `event <PROVIDER>` | Provider is `opencode`, `claude`, or `codex`; reads one provider JSON event from stdin. | No stdout. Invalid JSON/state errors are nonzero. Recognized and unrecognized valid event objects commit successfully; alert failures only warn. |
+| `client <PROVIDER>` | Reads `{"active": ID or null, "sessions": [ID, ...], "server": URL or null}` from stdin: the sessions shown by the calling client process (run by the OpenCode 2 TUI part) and the server it is connected to when that is not the default one. | Prints the client's focus-request file path. A report with neither sessions nor a server removes the client. Nonzero for invalid JSON (unknown fields, blank IDs, more than 512 sessions) or when no provider process is among the caller's ancestors. |
+| `focus <PROVIDER> <SESSION_ID>` | Session ID of a tracked local session. | No stdout. Asks the session's client to show it, then focuses its window; nonzero for unknown or remote sessions, no process or window, or a failed Hyprland dispatch. |
+| `pick` | `--provider`, `--source`, `--emacs`. | Focuses the only visible local session (or session of `--source`), or the one chosen in `focus.picker`. A dismissed picker succeeds without focusing. Errors are also sent with `notify-send`. |
 | `snapshot` | Reads one remote snapshot JSON object from stdin. | No stdout. Schema/validation/state errors are nonzero; alert failures after commit only warn. |
 | `render` | `--format ironbar\|waybar\|details\|popup\|json`, `--provider`, `--source`, `--group-source`, `--hide-provider`, `--emacs`. | Prints one result and exits. Format defaults to `ironbar`. `--group-source` requires `--source`; `--hide-provider` affects non-grouped bar output. `--emacs` can also be enabled with `AGENT_SESSION_STATUS_EMACS`. Empty output is still success. |
 | `watch` | Same options and defaults as `render`. | Prints immediately and after state changes or each 10-second timeout; flushes each result and runs until interrupted or a watcher/render error. |
 | `active` | `--provider`, `--source`. | No stdout. Success if any matching main session exists at any status, or any matching subagent is non-idle; otherwise nonzero with `no active sessions`. |
-| `clear` | No command-specific options. | Atomically removes all tracked sessions; success even when already empty. It does not emit idle alerts. |
+| `clear` | No command-specific options. | Atomically removes all tracked sessions and clients; success even when already empty. It does not emit idle alerts. |
 | `alert-test` | No command-specific options. | Tests configured delivery with synthetic local data without opening state. Nonzero when alerts are disabled or config/delivery fails. |
 | `asset <PROVIDER>` | `--status-color` or mutually exclusive `--foreground-color`; either tint requires `--source-color`. | Prints the resolved original image or cached tinted SVG path. Nonzero for a missing/invalid override, missing source color, non-SVG tint source, or file/cache error. |
 | `help [COMMAND]` | Optional subcommand name. | Prints root or command help and exits successfully. Invalid command names are nonzero. |
@@ -480,7 +505,7 @@ Runtime state defaults to `$XDG_RUNTIME_DIR/agent-session-status/state.json`, fa
 
 Writes serialize to `state.json.<writer-pid>.tmp` and atomically rename it over `state.json` while holding an exclusive lock. State is rewritten only when it changed.
 
-Local provider events walk `/proc` ancestry to find the provider process and save both PID and Linux process-start ticks. A session with a PID is retained only while that exact PID/start pair still exists, preventing PID reuse from preserving stale state. Local sessions without a PID are retained for at most 24 hours since their last event. Remote sessions use only their explicit TTL. Pruning occurs before and after updates and during render, active, asset status tint, and watch reads. `clear` removes everything under the same lock.
+Local provider events walk `/proc` ancestry to find the provider process and save both PID and Linux process-start ticks. A session with a PID is retained only while that exact PID/start pair still exists, preventing PID reuse from preserving stale state. Local sessions without a PID are retained for at most 24 hours since their last event. Remote sessions use only their explicit TTL. Client records (OpenCode 2 TUIs) are kept only while their exact PID/start pair exists; the next client report removes focus-request files of clients that are gone. Pruning occurs before and after updates and during render, active, asset status tint, and watch reads. `clear` removes everything under the same lock.
 
 `watch` subscribes non-recursively to the state directory, ignores access-only events, coalesces atomic-write bursts for 15 ms, and also reloads every 10 seconds so time-based pruning appears without another event.
 
@@ -494,7 +519,27 @@ Emacs creates multiple graphical frames under one OS process, so PID ancestry al
 
 Concurrent renders (for example several bar pollers) share their Emacs queries through the state directory: at most one `emacsclient` runs at a time, a successful answer is reused for five seconds, and after a timeout no new query starts for fifteen seconds while the last answer (up to a minute old) keeps being shown. A client that outlives the three-second wait is left to finish rather than killed, so a busy Emacs does not log `Process server <N> not running: connection broken by remote peer` for every poll.
 
-Limitations: remote snapshots have no PID; malformed or non-JSON Ironbar configs yield no labels; failed `hyprctl` and opted-in `emacsclient` calls are ignored; unmapped clients are excluded; hidden Emacs buffers without `persp-mode` membership have no location label; and the standard `ext-workspace` protocol does not associate arbitrary toplevels with workspaces. Other compositors need their own external association strategy.
+For OpenCode 2 sessions on a shared server, the PID used is the PID of the client showing the session (see [OpenCode](#opencode)), so labels follow the terminal or Emacs buffer of that client.
+
+Limitations: remote snapshots have no PID; OpenCode 2 sessions not shown by any running client fall back to the server's PID, which usually has no window; malformed or non-JSON Ironbar configs yield no labels; failed `hyprctl` and opted-in `emacsclient` calls are ignored; unmapped clients are excluded; hidden Emacs buffers without `persp-mode` membership have no location label; and the standard `ext-workspace` protocol does not associate arbitrary toplevels with workspaces. Other compositors need their own external association strategy.
+
+## Click to focus
+
+`agent-session-status focus <PROVIDER> <SESSION_ID>` brings a local session's window to the front:
+1. **Switch the client:** if an OpenCode 2 client shows the session, it is first asked to switch its tab to it.
+2. **Find the window:** the process found the same way as for [workspace labels](#hyprland-workspaces) leads to the nearest ancestor that owns a mapped Hyprland window.
+3. **Show the Emacs buffer:** if that window owner is Emacs, `emacsclient` shows the buffer that owns the session's shell process. When the buffer is hidden, it first switches to a `persp-mode` perspective containing it, or else switches the selected window to it. It then focuses that frame, and the frame's name selects the Hyprland window.
+4. **Focus it:** the window is focused with `hyprctl dispatch`, using the Lua dispatcher syntax of Hyprland 0.55 and later, falling back to the classic `focuswindow` dispatcher.
+
+Claude Code and Codex sessions use their own process, which already runs under the terminal.
+
+Imported sessions can be focused when their snapshot gives an `endpoint` and a local OpenCode 2 client is connected to it, typically a TUI started with `opencode --server <endpoint>` through an SSH tunnel. That client's window and Emacs buffer are focused, but its tab is not switched: imported session IDs belong to the producer. Without such a client, focusing reports that the session is not open locally.
+
+`agent-session-status pick [--provider PROVIDER] [--source SOURCE] [--emacs]` focuses the only visible local session directly, or with `--source` the only session of that source. With several, it lists them in the configured picker, one row per session (`OC project · status · workspace`, or `OC instance · project · status · workspace` for imported sessions, marked `not open locally` when no local client shows them), and focuses the chosen row. A dismissed picker does nothing. Because `pick` usually runs from a bar click, where errors are invisible, it also reports errors with `notify-send`.
+
+`focus.picker` in the [config file](#idle-alerts) is a dmenu-style argv array, not a shell string, defaulting to `["fuzzel", "--dmenu"]`. The picker reads rows on stdin and prints the chosen row. Add arguments for your theme, for example `["fuzzel", "--dmenu", "--prompt", "Session: ", "--config", "/home/me/.config/agent-session-status/fuzzel.ini"]`, or use another picker such as `["wofi", "--dmenu"]`.
+
+[`examples/waybar-module.json`](examples/waybar-module.json) runs `pick` on click, and [`examples/ironbar-module.json`](examples/ironbar-module.json) adds a "Go to session…" button to the popup. Focusing requires Hyprland; elsewhere, `focus` still asks an OpenCode 2 client to switch sessions, then reports that the window cannot be focused.
 
 ## Architecture
 

@@ -56,8 +56,9 @@ package() {
     assets/agent-complete.wav \
     assets/LICENSE.OpenCode
 
-  install -Dm0644 integrations/opencode/agent-session-status.ts \
-    "$pkgdir/usr/share/$pkgname/integrations/opencode/agent-session-status.ts"
+  install -Dm0644 -t "$pkgdir/usr/share/$pkgname/integrations/opencode/agent-session-status/" \
+    integrations/opencode/agent-session-status/index.ts \
+    integrations/opencode/agent-session-status/tui.ts
   install -Dm0644 integrations/claude/settings.json \
     "$pkgdir/usr/share/$pkgname/integrations/claude/settings.json"
   install -Dm0644 integrations/codex/hooks.json \

@@ -39,6 +39,12 @@
           "class": "agent-session-popup-details",
           "justify": "left",
           "label": "{{poll:3000:agent-session-status render --format popup --provider opencode --source local}}"
+        },
+        {
+          "type": "button",
+          "class": "agent-session-popup-focus",
+          "label": "Go to session…",
+          "on_click": "!agent-session-status pick --provider opencode"
         }
       ]
     }

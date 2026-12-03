@@ -17,16 +17,29 @@ ln -sf "${repo_dir}/assets/agent-complete.wav" \
   "${data_dir}/agent-complete.wav"
 ln -sf "${repo_dir}/assets/LICENSE.OpenCode" \
   "${data_dir}/LICENSE.OpenCode"
-ln -sf "${repo_dir}/integrations/opencode/agent-session-status.ts" \
-  "${opencode_plugin_dir}/agent-session-status.ts"
+
+# Earlier releases linked a single-file plugin; OpenCode would load both.
+if [ -L "${opencode_plugin_dir}/agent-session-status.ts" ]; then
+  rm -f "${opencode_plugin_dir}/agent-session-status.ts"
+fi
+plugin_link=${opencode_plugin_dir}/agent-session-status
+if [ -L "${plugin_link}" ]; then
+  rm -f "${plugin_link}"
+elif [ -e "${plugin_link}" ]; then
+  printf '%s\n' "error: ${plugin_link} exists and is not a symlink; remove it first" >&2
+  exit 1
+fi
+ln -s "${repo_dir}/integrations/opencode/agent-session-status" "${plugin_link}"
 
 printf '%s\n' \
   "Installed agent-session-status in ${bin_dir}." \
   "Installed assets in ${data_dir}." \
-  "Installed the OpenCode plugin in ${opencode_plugin_dir}." \
+  "Installed the OpenCode 2 plugin in ${opencode_plugin_dir}." \
+  "  Restart the OpenCode server if it does not pick up the plugin." \
   "" \
   "Manual configuration remains:" \
   "  Ironbar: examples/ironbar-module.json and examples/ironbar-style.css" \
   "  Waybar:  examples/waybar-module.json and examples/waybar-style.css" \
+  "  Click-to-focus: \`agent-session-status pick\` (fuzzel by default; see README)" \
   "  Claude:  integrations/claude/settings.json" \
   "  Codex:   integrations/codex/hooks.json (then review it with /hooks)"

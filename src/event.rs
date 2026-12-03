@@ -16,17 +16,26 @@ pub fn apply_event(state: &mut State, provider: Provider, payload: &Value) {
 
 fn apply_opencode(state: &mut State, payload: &Value) {
     let event_type = string(payload, "type").unwrap_or_default();
-    let properties = payload.get("properties").unwrap_or(&Value::Null);
-    let fallback_cwd = string(payload, "instanceDirectory").unwrap_or_default();
+    // OpenCode 1 events carry `properties`; OpenCode 2 events carry `data`
+    // plus a top-level `location`.
+    let properties = payload
+        .get("properties")
+        .or_else(|| payload.get("data"))
+        .unwrap_or(&Value::Null);
+    let fallback_cwd = string(payload, "instanceDirectory")
+        .or_else(|| directory(payload))
+        .unwrap_or_default();
 
     match event_type {
-        "session.created" | "session.updated" => {
+        "session.created" | "session.updated" | "session.moved" => {
             let info = properties.get("info").unwrap_or(&Value::Null);
             let Some(id) = string(info, "id").or_else(|| string(properties, "sessionID")) else {
                 return;
             };
-            let parent = string(info, "parentID");
-            let cwd = string(info, "directory").unwrap_or(fallback_cwd);
+            let parent = string(info, "parentID").or_else(|| string(properties, "parentID"));
+            let cwd = string(info, "directory")
+                .or_else(|| directory(properties))
+                .unwrap_or(fallback_cwd);
             let kind = if parent.is_some() {
                 SessionKind::Agent
             } else {
@@ -35,14 +44,22 @@ fn apply_opencode(state: &mut State, payload: &Value) {
             let root = parent.unwrap_or(id);
             ensure_session(state, Provider::OpenCode, id, root, cwd, kind, Status::Idle);
         }
-        "session.status" => {
+        "session.status"
+        | "session.execution.started"
+        | "session.execution.succeeded"
+        | "session.execution.failed"
+        | "session.execution.interrupted" => {
             let Some(id) = string(properties, "sessionID") else {
                 return;
             };
-            let status_type = properties
-                .get("status")
-                .and_then(|status| string(status, "type"))
-                .unwrap_or("idle");
+            let status_type = match event_type {
+                "session.status" => properties
+                    .get("status")
+                    .and_then(|status| string(status, "type"))
+                    .unwrap_or("idle"),
+                "session.execution.started" => "busy",
+                _ => "idle",
+            };
             let status = match status_type {
                 "busy" | "retry" => Status::Working,
                 _ => Status::Idle,
@@ -63,7 +80,14 @@ fn apply_opencode(state: &mut State, payload: &Value) {
         }
         "session.idle" => {
             if let Some(id) = string(properties, "sessionID") {
-                set_status(state, Provider::OpenCode, id, Status::Idle, true);
+                set_status(
+                    state,
+                    Provider::OpenCode,
+                    id,
+                    Status::Idle,
+                    true,
+                    fallback_cwd,
+                );
             }
         }
         "permission.asked" => {
@@ -118,6 +142,29 @@ fn apply_opencode(state: &mut State, payload: &Value) {
                 );
             }
         }
+        "form.created" => {
+            let form = properties.get("form").unwrap_or(&Value::Null);
+            if let (Some(id), Some(form_id)) = (form_session(form), string(form, "id")) {
+                add_pending(
+                    state,
+                    Provider::OpenCode,
+                    id,
+                    &format!("question:{form_id}"),
+                    fallback_cwd,
+                );
+            }
+        }
+        "form.replied" | "form.cancelled" => {
+            if let (Some(id), Some(form_id)) = (form_session(properties), string(properties, "id"))
+            {
+                clear_pending(
+                    state,
+                    Provider::OpenCode,
+                    id,
+                    &format!("question:{form_id}"),
+                );
+            }
+        }
         "session.deleted" => {
             if let Some(id) = string(properties, "sessionID")
                 .or_else(|| properties.get("info").and_then(|info| string(info, "id")))
@@ -168,7 +215,7 @@ fn apply_hook_provider(state: &mut State, provider: Provider, payload: &Value) {
             );
             session.status = Status::Working;
         }
-        "UserPromptSubmit" => set_status(state, provider, &id, Status::Working, true),
+        "UserPromptSubmit" => set_status(state, provider, &id, Status::Working, true, cwd),
         "PermissionRequest" => {
             let request = string(payload, "tool_use_id")
                 .or_else(|| string(payload, "turn_id"))
@@ -179,7 +226,7 @@ fn apply_hook_provider(state: &mut State, provider: Provider, payload: &Value) {
             "permission_prompt" | "agent_needs_input" => {
                 add_pending(state, provider, &id, "permission:notification", cwd)
             }
-            "idle_prompt" => set_status(state, provider, &id, Status::Idle, true),
+            "idle_prompt" => set_status(state, provider, &id, Status::Idle, true, cwd),
             _ => {}
         },
         "PreToolUse" => {
@@ -190,7 +237,7 @@ fn apply_hook_provider(state: &mut State, provider: Provider, payload: &Value) {
                     .unwrap_or("current");
                 add_pending(state, provider, &id, &format!("question:{request}"), cwd);
             } else {
-                set_status(state, provider, &id, Status::Working, false);
+                set_status(state, provider, &id, Status::Working, false, cwd);
                 clear_pending_prefix(state, provider, &id, "permission:");
             }
         }
@@ -199,7 +246,7 @@ fn apply_hook_provider(state: &mut State, provider: Provider, payload: &Value) {
                 clear_pending(state, provider, &id, &format!("question:{request}"));
             }
             clear_pending_prefix(state, provider, &id, "permission:");
-            set_status(state, provider, &id, Status::Working, false);
+            set_status(state, provider, &id, Status::Working, false, cwd);
         }
         "Elicitation" => {
             let request = string(payload, "tool_use_id").unwrap_or("current");
@@ -207,9 +254,9 @@ fn apply_hook_provider(state: &mut State, provider: Provider, payload: &Value) {
         }
         "ElicitationResult" => {
             clear_pending_prefix(state, provider, &id, "elicitation:");
-            set_status(state, provider, &id, Status::Working, false);
+            set_status(state, provider, &id, Status::Working, false, cwd);
         }
-        "Stop" | "StopFailure" => set_status(state, provider, &id, Status::Idle, true),
+        "Stop" | "StopFailure" => set_status(state, provider, &id, Status::Idle, true, cwd),
         "SubagentStop" => {
             state.sessions.remove(&session_key(provider, &id));
         }
@@ -258,17 +305,25 @@ fn ensure_session<'a>(
             pid: process.map(|value| value.0),
             process_start: process.map(|value| value.1),
             updated_at: timestamp,
+            endpoint: None,
         }),
     }
 }
 
-fn set_status(state: &mut State, provider: Provider, id: &str, status: Status, clear: bool) {
+fn set_status(
+    state: &mut State,
+    provider: Provider,
+    id: &str,
+    status: Status,
+    clear: bool,
+    cwd: &str,
+) {
     let session = ensure_session(
         state,
         provider,
         id,
         id.split(':').next().unwrap_or(id),
-        "",
+        cwd,
         if id.contains(':') {
             SessionKind::Agent
         } else {
@@ -324,6 +379,15 @@ fn remove_root(state: &mut State, provider: Provider, root_id: &str) {
 
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str()
+}
+
+// Forms can belong to the pseudo-session `global` rather than a session.
+fn form_session(value: &Value) -> Option<&str> {
+    string(value, "sessionID").filter(|id| id.starts_with("ses"))
+}
+
+fn directory(value: &Value) -> Option<&str> {
+    string(value.get("location")?, "directory")
 }
 
 #[cfg(test)]
@@ -385,6 +449,184 @@ mod tests {
         );
     }
 
+    fn opencode2(state: &mut State, event: Value) {
+        apply_event(state, Provider::OpenCode, &event);
+    }
+
+    fn effective(state: &State, key: &str) -> Status {
+        state.sessions[key].effective_status()
+    }
+
+    #[test]
+    fn opencode2_lifecycle_tracks_children_requests_and_execution() {
+        let mut state = State::default();
+        let location = json!({"directory":"/tmp/project"});
+        opencode2(
+            &mut state,
+            json!({"id":"evt_1","type":"session.created","location":location,"data":{"sessionID":"ses_main","projectID":"p","location":location,"subpath":"","slug":"a","version":"2.4.2"}}),
+        );
+        opencode2(
+            &mut state,
+            json!({"id":"evt_2","type":"session.created","location":location,"data":{"sessionID":"ses_child","parentID":"ses_main","projectID":"p","location":location,"subpath":"","slug":"b","version":"2.4.2"}}),
+        );
+        let main = &state.sessions["opencode:ses_main"];
+        assert_eq!(main.cwd, "/tmp/project");
+        assert_eq!(main.kind, SessionKind::Main);
+        assert_eq!(main.status, Status::Idle);
+        let child = &state.sessions["opencode:ses_child"];
+        assert_eq!(child.kind, SessionKind::Agent);
+        assert_eq!(child.root_id, "ses_main");
+
+        let steps = [
+            (
+                json!({"type":"session.execution.started","location":location,"data":{"sessionID":"ses_main"}}),
+                Status::Working,
+            ),
+            (
+                json!({"type":"permission.asked","location":location,"data":{"id":"per_1","sessionID":"ses_main","action":"deploy","resources":["prod"]}}),
+                Status::Waiting,
+            ),
+            (
+                json!({"type":"permission.replied","location":location,"data":{"sessionID":"ses_main","requestID":"per_1","reply":"once"}}),
+                Status::Working,
+            ),
+            (
+                json!({"type":"form.created","location":location,"data":{"form":{"id":"frm_1","sessionID":"ses_main","title":"Q","fields":[]}}}),
+                Status::Waiting,
+            ),
+            (
+                json!({"type":"form.created","location":location,"data":{"form":{"id":"frm_2","sessionID":"ses_main","title":"Q2","fields":[]}}}),
+                Status::Waiting,
+            ),
+            (
+                json!({"type":"form.replied","location":location,"data":{"id":"frm_1","sessionID":"ses_main","answer":{"a":"yes"}}}),
+                Status::Waiting,
+            ),
+            (
+                json!({"type":"form.cancelled","location":location,"data":{"id":"frm_2","sessionID":"ses_main"}}),
+                Status::Working,
+            ),
+            (
+                json!({"type":"session.execution.succeeded","location":location,"data":{"sessionID":"ses_main"}}),
+                Status::Idle,
+            ),
+        ];
+        for (event, expected) in steps {
+            opencode2(&mut state, event);
+            assert_eq!(effective(&state, "opencode:ses_main"), expected);
+        }
+
+        opencode2(
+            &mut state,
+            json!({"type":"session.deleted","location":location,"data":{"sessionID":"ses_main"}}),
+        );
+        assert!(state.sessions.is_empty());
+    }
+
+    #[test]
+    fn opencode2_pending_request_outranks_stored_status() {
+        let mut state = State::default();
+        opencode2(
+            &mut state,
+            json!({"type":"form.created","location":{"directory":"/tmp/project"},"data":{"form":{"id":"frm_1","sessionID":"ses_1","fields":[]}}}),
+        );
+        let steps = [
+            (
+                json!({"type":"session.execution.started","data":{"sessionID":"ses_1"}}),
+                Status::Waiting,
+            ),
+            (
+                json!({"type":"permission.asked","data":{"id":"per_1","sessionID":"ses_1","action":"edit","resources":[]}}),
+                Status::Waiting,
+            ),
+            (
+                json!({"type":"form.cancelled","data":{"id":"frm_1","sessionID":"ses_1"}}),
+                Status::Waiting,
+            ),
+            (
+                json!({"type":"permission.replied","data":{"sessionID":"ses_1","requestID":"per_1","reply":"reject"}}),
+                Status::Working,
+            ),
+        ];
+        for (event, expected) in steps {
+            opencode2(&mut state, event);
+            let session = &state.sessions["opencode:ses_1"];
+            assert_eq!(session.status, Status::Working);
+            assert_eq!(session.effective_status(), expected);
+        }
+        assert_eq!(state.sessions["opencode:ses_1"].cwd, "/tmp/project");
+    }
+
+    #[test]
+    fn opencode2_execution_end_clears_abandoned_requests() {
+        let mut state = State::default();
+        opencode2(
+            &mut state,
+            json!({"type":"permission.asked","data":{"id":"per_1","sessionID":"ses_1","action":"edit","resources":[]}}),
+        );
+        opencode2(
+            &mut state,
+            json!({"type":"session.execution.failed","data":{"sessionID":"ses_1","error":{"type":"x","message":"boom"}}}),
+        );
+        assert_eq!(effective(&state, "opencode:ses_1"), Status::Idle);
+    }
+
+    #[test]
+    fn opencode2_interruption_idles_and_move_updates_directory() {
+        let mut state = State::default();
+        opencode2(
+            &mut state,
+            json!({"type":"session.execution.started","location":{"directory":"/tmp/old"},"data":{"sessionID":"ses_1"}}),
+        );
+        opencode2(
+            &mut state,
+            json!({"type":"session.moved","location":{"directory":"/tmp/old"},"data":{"sessionID":"ses_1","projectID":"p","location":{"directory":"/tmp/new"}}}),
+        );
+        opencode2(
+            &mut state,
+            json!({"type":"session.execution.interrupted","data":{"sessionID":"ses_1","reason":"user"}}),
+        );
+        let session = &state.sessions["opencode:ses_1"];
+        assert_eq!(session.cwd, "/tmp/new");
+        assert_eq!(session.effective_status(), Status::Idle);
+    }
+
+    #[test]
+    fn opencode2_late_creation_fills_a_missing_directory() {
+        let mut state = State::default();
+        opencode2(
+            &mut state,
+            json!({"type":"session.execution.started","data":{"sessionID":"ses_1"}}),
+        );
+        assert_eq!(state.sessions["opencode:ses_1"].cwd, "");
+
+        opencode2(
+            &mut state,
+            json!({"type":"session.created","location":{"directory":"/tmp/project"},"data":{"sessionID":"ses_1","location":{"directory":"/tmp/project"}}}),
+        );
+        let session = &state.sessions["opencode:ses_1"];
+        assert_eq!(session.cwd, "/tmp/project");
+        assert_eq!(session.status, Status::Working);
+    }
+
+    #[test]
+    fn opencode2_ignores_forms_without_a_session() {
+        let mut state = State::default();
+        opencode2(
+            &mut state,
+            json!({"type":"form.created","location":{"directory":"/tmp/project"},"data":{"form":{"id":"frm_1","fields":[]}}}),
+        );
+        opencode2(
+            &mut state,
+            json!({"type":"form.created","data":{"form":{"id":"frm_2","sessionID":"global","fields":[]}}}),
+        );
+        opencode2(
+            &mut state,
+            json!({"type":"form.cancelled","data":{"id":"frm_1"}}),
+        );
+        assert!(state.sessions.is_empty());
+    }
+
     #[test]
     fn claude_question_clears_on_matching_tool_completion() {
         let mut state = State::default();
@@ -407,6 +649,38 @@ mod tests {
             state.sessions["claude:s1"].effective_status(),
             Status::Working
         );
+    }
+
+    #[test]
+    fn hook_sessions_first_seen_mid_session_keep_their_directory() {
+        for provider in [Provider::Claude, Provider::Codex] {
+            for event in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"] {
+                let mut state = State::default();
+                apply_event(
+                    &mut state,
+                    provider,
+                    &json!({"hook_event_name":event,"session_id":"s1","cwd":"/tmp/project","tool_name":"Bash"}),
+                );
+                assert_eq!(
+                    state.sessions[&session_key(provider, "s1")].cwd,
+                    "/tmp/project",
+                    "{provider} {event}"
+                );
+            }
+        }
+
+        let mut state = State::default();
+        apply_event(
+            &mut state,
+            Provider::Codex,
+            &json!({"hook_event_name":"Stop","session_id":"s1","cwd":"/tmp/project"}),
+        );
+        apply_event(
+            &mut state,
+            Provider::Codex,
+            &json!({"hook_event_name":"UserPromptSubmit","session_id":"s1"}),
+        );
+        assert_eq!(state.sessions["codex:s1"].cwd, "/tmp/project");
     }
 
     #[test]

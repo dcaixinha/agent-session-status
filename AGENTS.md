@@ -13,6 +13,7 @@
 - `src/assets.rs`: custom/XDG image lookup, theme/foreground detection, explicit tint cache.
 - `src/config.rs` and `src/alert.rs`: alert configuration, filtering, and external command delivery.
 - `src/process.rs` and `src/workspace.rs`: Linux process identity and Hyprland association.
+- `src/client.rs` and `src/focus.rs`: client-process reports (OpenCode 2 TUIs) and window focusing (`focus`, `pick`, notification actions).
 - `integrations/`: provider-owned plugin/hook entry points; `examples/`: Ironbar and Waybar samples; `assets/`: licensed OpenCode images and sound.
 - `packaging/aur/`: stable AUR template, 0BSD packaging-source license, and release guidance; `.github/workflows/aur.yml` renders, tests, and publishes it.
 
@@ -31,10 +32,16 @@
 ## Provider and remote boundaries
 
 - Provider adapters consume their documented event shapes, tolerate irrelevant valid events, and normalize into the shared model. Preserve old persisted-field defaults when a concrete shipped-state compatibility need exists.
+- The OpenCode plugin is a directory targeting the OpenCode 2 API.
+  - `index.ts` (server) forwards raw events, and `src/event.rs` owns their mapping. OpenCode 2 runs one plugin instance per loaded location, all receiving the whole server stream, so the server part must keep forwarding each event ID once through its module-level queue.
+  - `tui.ts` (client) only reports shown session IDs and applies focus requests.
+  - The CLI identifies clients through `/proc` ancestry, never by PIDs from the payload. Client records must stay keyed by PID with start ticks, and pruned when that process is gone.
+- Window labels and focusing use the session's viewing client when one exists, otherwise the session's own PID. Liveness pruning keeps using the session's own PID.
+- `focus.picker` is argv, never shell text. Values interpolated into `hyprctl` Lua dispatchers must be validated (window addresses are hex only).
 - Integration snippets are fragments. Documentation and installers must instruct users to merge hook arrays, never overwrite unrelated provider configuration.
 - Snapshot input requires source, TTL, instances, and complete session fields. Validate nonblank source/IDs, duplicate instances, duplicate `(provider, session ID)` pairs, enum values, and expiry overflow before mutation.
 - A present session array authoritatively replaces one instance; an empty array clears it; omitted/null sessions retain state and expiry while updating the label; omitted instances are removed for that source.
-- Imported sessions are main sessions with explicit effective status and no PID, pending set, subagent tree, or workspace association.
+- Imported sessions are main sessions with explicit effective status and no PID, pending set, or subagent tree. Their only local association is an optional snapshot `endpoint` matched exactly (after normalization) against the `server` reported by a local client; never match imported sessions by session ID, and never switch a client's tab for them.
 - Keep the remote boundary vendor-neutral. Core accepts snapshots produced elsewhere; it does not own remote discovery or transport.
 - Never embed proprietary remote discovery, network, authentication, credential, host-inventory, or provider-installation logic in core. Such logic belongs in an external producer and must communicate only through the public snapshot schema.
 

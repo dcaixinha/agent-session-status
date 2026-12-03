@@ -18,6 +18,12 @@ pub fn provider_process(provider: Provider) -> Option<(u32, u64)> {
     None
 }
 
+#[cfg(test)]
+pub fn provider_process_for_tests() -> (u32, u64) {
+    let pid = std::process::id();
+    (pid, process_start(pid).unwrap())
+}
+
 pub fn is_same_process(pid: u32, expected_start: Option<u64>) -> bool {
     let Some(actual_start) = process_start(pid) else {
         return false;

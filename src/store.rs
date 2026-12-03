@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use fs2::FileExt;
 use notify::{EventKind, RecursiveMode, Watcher};
 
-use crate::model::{Provider, Session, State, Status};
+use crate::model::{Client, Provider, Session, State, Status};
 use crate::process::is_same_process;
 use crate::render::{OutputFormat, render};
 
@@ -66,8 +66,49 @@ impl Store {
     pub fn clear(&self) -> Result<()> {
         self.with_lock(|state| {
             state.sessions.clear();
+            state.clients.clear();
             Ok(())
         })
+    }
+
+    /// Where a client process polls for requests to show a session. The name
+    /// includes the process start so a reused PID never reads a stale request.
+    pub fn client_request_path(&self, client: &Client) -> PathBuf {
+        self.dir.join(format!(
+            "client-{}-{}-{}.focus",
+            client.provider.key(),
+            client.pid,
+            client.process_start
+        ))
+    }
+
+    /// Asks a client to show a session; the client deletes the file once read.
+    pub fn request_client_focus(&self, client: &Client, session_id: &str) -> Result<()> {
+        let path = self.client_request_path(client);
+        let temp = path.with_extension(format!("focus.{}.tmp", std::process::id()));
+        fs::write(&temp, session_id)?;
+        fs::rename(&temp, &path)?;
+        Ok(())
+    }
+
+    /// Removes request files left by clients that are no longer tracked.
+    pub fn remove_orphaned_client_requests(&self, state: &State) {
+        let live: Vec<PathBuf> = state
+            .clients
+            .values()
+            .map(|client| self.client_request_path(client))
+            .collect();
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("client-") && name.ends_with(".focus") && !live.contains(&path) {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 
     pub fn watch(
@@ -344,6 +385,9 @@ fn prune_at(state: &mut State, now: u64) {
         }
         now.saturating_sub(session.updated_at) <= STALE_AFTER.as_secs()
     });
+    state
+        .clients
+        .retain(|_, client| is_same_process(client.pid, Some(client.process_start)));
 }
 
 pub fn now() -> u64 {
@@ -378,6 +422,7 @@ mod tests {
             pid: None,
             process_start: None,
             updated_at: now(),
+            endpoint: None,
         }
     }
 
@@ -469,6 +514,7 @@ mod tests {
                 pid: Some(std::process::id()),
                 process_start: None,
                 updated_at: 100,
+                endpoint: None,
             },
         );
         state.sessions.insert(
@@ -488,6 +534,7 @@ mod tests {
                 pid: None,
                 process_start: None,
                 updated_at: 0,
+                endpoint: None,
             },
         );
 
@@ -542,6 +589,46 @@ mod tests {
 
         let repeated = store.update(|_, _| Ok(())).unwrap();
         assert!(repeated.is_empty());
+    }
+
+    #[test]
+    fn clients_are_pruned_by_process_identity_and_own_request_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(Some(dir.path().into())).unwrap();
+        let (pid, start) = crate::process::provider_process_for_tests();
+        let client = |pid, process_start| Client {
+            provider: Provider::OpenCode,
+            pid,
+            process_start,
+            active: Some("ses_1".into()),
+            sessions: ["ses_1".to_owned()].into(),
+            updated_at: now(),
+            server: None,
+        };
+        let live = client(pid, start);
+        let dead = client(pid, start + 1);
+        store
+            .with_lock(|state| {
+                state.clients.insert("opencode:live".into(), live.clone());
+                state.clients.insert("opencode:dead".into(), dead.clone());
+                Ok(())
+            })
+            .unwrap();
+        store.request_client_focus(&live, "ses_1").unwrap();
+        store.request_client_focus(&dead, "ses_1").unwrap();
+        assert_eq!(
+            fs::read_to_string(store.client_request_path(&live)).unwrap(),
+            "ses_1"
+        );
+
+        let state = store.load_and_prune().unwrap();
+        assert_eq!(state.clients.keys().collect::<Vec<_>>(), ["opencode:live"]);
+        store.remove_orphaned_client_requests(&state);
+        assert!(store.client_request_path(&live).exists());
+        assert!(!store.client_request_path(&dead).exists());
+
+        store.clear().unwrap();
+        assert!(store.load_and_prune().unwrap().clients.is_empty());
     }
 
     #[test]

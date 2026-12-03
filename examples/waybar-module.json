@@ -7,6 +7,7 @@
     "tooltip": true,
     "hide-empty-text": true,
     "exec-on-event": false,
-    "restart-interval": 2
+    "restart-interval": 2,
+    "on-click": "agent-session-status pick --provider opencode"
   }
 }

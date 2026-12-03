@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::model::{Provider, SessionKind, State, Status};
+use crate::model::{Provider, Session, SessionKind, State, Status};
 use crate::workspace::{SessionLocation, WorkspaceMap};
 
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +36,7 @@ pub fn render(
                 })
                 .map(|(key, session)| (key.clone(), session.clone()))
                 .collect(),
+            clients: state.clients.clone(),
         };
         &filtered
     } else {
@@ -291,11 +292,7 @@ fn render_details(state: &State, source_filtered: bool) -> String {
     sessions
         .into_iter()
         .map(|session| {
-            let label = session
-                .cwd
-                .rsplit('/')
-                .find(|part| !part.is_empty())
-                .unwrap_or("?");
+            let label = session_label(session);
             let kind = match session.kind {
                 crate::model::SessionKind::Main => "",
                 crate::model::SessionKind::Agent => " (agent)",
@@ -338,18 +335,16 @@ fn render_popup(state: &State, source_filtered: bool, resolve_emacs: bool) -> St
     let display = DisplayConfig::from_env();
     let workspaces = WorkspaceMap::detect();
     let locations = workspaces.locations(
-        sessions.iter().filter_map(|session| session.pid),
+        sessions
+            .iter()
+            .filter_map(|session| state.display_pid(session)),
         resolve_emacs,
     );
     sessions
         .into_iter()
         .map(|session| {
             let status = session.effective_status();
-            let workspace = session
-                .cwd
-                .rsplit('/')
-                .find(|part| !part.is_empty())
-                .unwrap_or("?");
+            let workspace = session_label(session);
             let kind = match session.kind {
                 SessionKind::Main => "",
                 SessionKind::Agent => " (agent)",
@@ -370,8 +365,8 @@ fn render_popup(state: &State, source_filtered: bool, resolve_emacs: bool) -> St
             } else {
                 String::new()
             };
-            let location = session
-                .pid
+            let location = state
+                .display_pid(session)
                 .and_then(|pid| locations.get(&pid))
                 .map(|location| render_location(location, &colors))
                 .unwrap_or_default();
@@ -392,6 +387,14 @@ fn render_popup(state: &State, source_filtered: bool, resolve_emacs: bool) -> St
         .join("\n\n")
 }
 
+pub(crate) fn session_label(session: &Session) -> &str {
+    session
+        .cwd
+        .rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(&session.id)
+}
+
 fn render_location(location: &SessionLocation, colors: &Colors) -> String {
     let (label, value) = match location {
         SessionLocation::Wayland(workspace) => ("Wayland workspace", workspace),
@@ -404,13 +407,11 @@ fn render_location(location: &SessionLocation, colors: &Colors) -> String {
     )
 }
 
-fn is_remote(session: &crate::model::Session) -> bool {
-    session.expires_at.is_some()
-        || session.source != "local"
-        || session.source_instance_id != "local"
+pub(crate) fn is_remote(session: &crate::model::Session) -> bool {
+    session.is_remote()
 }
 
-fn visible_sessions(state: &State) -> Vec<&crate::model::Session> {
+pub(crate) fn visible_sessions(state: &State) -> Vec<&crate::model::Session> {
     state
         .sessions
         .values()
@@ -535,7 +536,7 @@ fn env_icon(state: &str, default: &str) -> String {
 mod tests {
     use std::collections::BTreeSet;
 
-    use crate::model::{Session, session_key};
+    use crate::model::session_key;
 
     use super::*;
 
@@ -555,7 +556,29 @@ mod tests {
             pid: None,
             process_start: None,
             updated_at: 0,
+            endpoint: None,
         }
+    }
+
+    #[test]
+    fn sessions_without_a_directory_are_labelled_by_id() {
+        let mut state = State::default();
+        let mut unknown = session(
+            Provider::OpenCode,
+            "ses_<id>",
+            SessionKind::Main,
+            Status::Idle,
+        );
+        unknown.cwd.clear();
+        state
+            .sessions
+            .insert(session_key(Provider::OpenCode, "ses_<id>"), unknown);
+
+        assert_eq!(render_details(&state, false), "OC: idle - ses_&lt;id&gt;");
+        assert!(
+            render_popup(&state, false, false)
+                .starts_with("<span size='large' weight='bold'>ses_&lt;id&gt;</span>")
+        );
     }
 
     #[test]
@@ -765,6 +788,7 @@ mod tests {
         remote.expires_at = Some(100);
         let state = State {
             sessions: [("remote".to_owned(), remote)].into_iter().collect(),
+            ..Default::default()
         };
 
         let output = render(
@@ -806,6 +830,7 @@ mod tests {
             ]
             .into_iter()
             .collect(),
+            ..Default::default()
         };
 
         let output = render(
@@ -838,6 +863,7 @@ mod tests {
         idle_agent.source = "fleet".to_owned();
         let empty = State {
             sessions: [("agent".to_owned(), idle_agent)].into_iter().collect(),
+            ..Default::default()
         };
         let output = render(
             &empty,
@@ -873,6 +899,7 @@ mod tests {
             ]
             .into_iter()
             .collect(),
+            ..Default::default()
         };
         let output = render(
             &grouped,

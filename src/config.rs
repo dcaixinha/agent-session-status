@@ -23,6 +23,7 @@ pub struct IdleAlerts {
     pub sound_file: Option<PathBuf>,
     pub respect_dnd: bool,
     pub dnd_command: Vec<String>,
+    pub focus_action: bool,
 }
 
 impl Default for IdleAlerts {
@@ -35,6 +36,21 @@ impl Default for IdleAlerts {
             sound_file: None,
             respect_dnd: true,
             dnd_command: Vec::new(),
+            focus_action: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Focus {
+    pub picker: Vec<String>,
+}
+
+impl Default for Focus {
+    fn default() -> Self {
+        Self {
+            picker: vec!["fuzzel".into(), "--dmenu".into()],
         }
     }
 }
@@ -43,6 +59,7 @@ impl Default for IdleAlerts {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub idle_alerts: IdleAlerts,
+    pub focus: Focus,
 }
 
 #[derive(Debug)]
@@ -102,6 +119,8 @@ mod tests {
         assert_eq!(config.idle_alerts.sound_file, None);
         assert!(config.idle_alerts.respect_dnd);
         assert!(config.idle_alerts.dnd_command.is_empty());
+        assert!(!config.idle_alerts.focus_action);
+        assert_eq!(config.focus.picker, ["fuzzel", "--dmenu"]);
     }
 
     #[test]
@@ -110,11 +129,13 @@ mod tests {
         let path = dir.path().join("config.json");
         std::fs::write(
             &path,
-            r#"{"idle_alerts":{"notification":true,"sound":true,"scope":"remote","include_subagents":true,"sound_file":"tone.wav","respect_dnd":false,"dnd_command":["dnd"]}}"#,
+            r#"{"idle_alerts":{"notification":true,"sound":true,"scope":"remote","include_subagents":true,"sound_file":"tone.wav","respect_dnd":false,"dnd_command":["dnd"],"focus_action":true},"focus":{"picker":["wofi","--dmenu"]}}"#,
         )
         .unwrap();
         let loaded = LoadedConfig::load_from(path.clone()).unwrap();
         assert_eq!(loaded.config.idle_alerts.scope, AlertScope::Remote);
+        assert!(loaded.config.idle_alerts.focus_action);
+        assert_eq!(loaded.config.focus.picker, ["wofi", "--dmenu"]);
         assert_eq!(
             loaded.config.idle_alerts.sound_file,
             Some("tone.wav".into())
@@ -123,6 +144,8 @@ mod tests {
         std::fs::write(&path, r#"{"idle_alerts":{"scope":"nearby"}}"#).unwrap();
         let error = LoadedConfig::load_from(path.clone()).unwrap_err();
         assert!(error.to_string().contains(path.to_str().unwrap()));
+        std::fs::write(&path, r#"{"focus":{"launcher":["fuzzel"]}}"#).unwrap();
+        assert!(LoadedConfig::load_from(path.clone()).is_err());
     }
 
     #[test]

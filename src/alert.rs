@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow, bail};
 
 use crate::assets::{data_dir, development_asset, find_data_file};
 use crate::config::{AlertScope, Config, LoadedConfig, home_dir};
-use crate::model::{Provider, Session, SessionKind};
+use crate::model::{Provider, Session, SessionKind, session_key};
 
 const DND_TIMEOUT: Duration = Duration::from_secs(2);
 const SOUND_FILENAME: &str = "agent-complete.wav";
@@ -74,6 +74,7 @@ pub fn deliver_loaded(sessions: &[Session], loaded: &LoadedConfig) -> Result<()>
         .as_deref()
         .and_then(Path::parent)
         .unwrap_or(&fallback_data_dir);
+    let action_program = std::env::current_exe().ok();
     deliver_with(
         sessions,
         &loaded.config,
@@ -81,6 +82,7 @@ pub fn deliver_loaded(sessions: &[Session], loaded: &LoadedConfig) -> Result<()>
         &SystemRunner,
         installed_data_dir,
         development_asset(SOUND_FILENAME).as_deref(),
+        action_program.as_deref(),
     )
 }
 
@@ -91,6 +93,7 @@ pub fn deliver_with(
     runner: &dyn CommandRunner,
     installed_data_dir: &Path,
     development_sound: Option<&Path>,
+    action_program: Option<&Path>,
 ) -> Result<()> {
     let alerts = &config.idle_alerts;
     if !alerts.notification && !alerts.sound {
@@ -112,7 +115,7 @@ pub fn deliver_with(
     let mut errors = Vec::new();
     if alerts.notification {
         let (title, body) = notification_text(&sessions);
-        let args = [
+        let args: Vec<OsString> = vec![
             "--app-name".into(),
             "agent-session-status".into(),
             "--urgency".into(),
@@ -122,7 +125,22 @@ pub fn deliver_with(
             title.into(),
             body.into(),
         ];
-        if let Err(error) = runner.spawn(OsStr::new("notify-send"), &args) {
+        let result = match action_program {
+            Some(program) if alerts.focus_action && sessions.iter().all(|s| is_local(s)) => {
+                // notify-send blocks until an action is chosen, so a detached
+                // helper waits for it and focuses the chosen session.
+                let mut helper_args: Vec<OsString> = vec!["alert-action".into()];
+                for session in &sessions {
+                    helper_args.push("--session".into());
+                    helper_args.push(session_key(session.provider, &session.id).into());
+                }
+                helper_args.push("--".into());
+                helper_args.extend(args);
+                runner.spawn(program.as_os_str(), &helper_args)
+            }
+            _ => runner.spawn(OsStr::new("notify-send"), &args),
+        };
+        if let Err(error) = result {
             errors.push(format!("desktop notification failed: {error}"));
         }
     }
@@ -166,6 +184,48 @@ pub fn deliver_with(
     }
 }
 
+/// The notification arguments plus one action per session; `notify-send`
+/// prints the chosen action's name.
+pub fn action_notification_args(notify_args: &[String], labels: &[String]) -> Vec<String> {
+    let mut args = notify_args.to_vec();
+    for (index, label) in labels.iter().enumerate() {
+        let text = if labels.len() == 1 {
+            "Go to session".to_owned()
+        } else {
+            format!("Go to {label}")
+        };
+        args.push(format!("--action=focus-{index}={text}"));
+    }
+    args
+}
+
+/// Index of the session chosen through `notify-send` action output.
+pub fn chosen_action(output: &str, count: usize) -> Option<usize> {
+    output
+        .trim()
+        .strip_prefix("focus-")?
+        .parse()
+        .ok()
+        .filter(|index| *index < count)
+}
+
+/// Shows the notification, waits for an action, and returns the chosen index.
+pub fn wait_for_action(args: &[String]) -> Result<Option<usize>> {
+    let output = Command::new("notify-send")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    let count = args
+        .iter()
+        .filter(|arg| arg.starts_with("--action="))
+        .count();
+    Ok(chosen_action(
+        &String::from_utf8_lossy(&output.stdout),
+        count,
+    ))
+}
+
 pub fn synthetic_session() -> Session {
     Session {
         provider: Provider::OpenCode,
@@ -185,6 +245,7 @@ pub fn synthetic_session() -> Session {
         pid: None,
         process_start: None,
         updated_at: 0,
+        endpoint: None,
     }
 }
 
@@ -350,6 +411,7 @@ mod tests {
             pid: None,
             process_start: None,
             updated_at: 1,
+            endpoint: None,
         }
     }
 
@@ -360,6 +422,7 @@ mod tests {
                 sound,
                 ..IdleAlerts::default()
             },
+            ..Config::default()
         }
     }
 
@@ -372,6 +435,7 @@ mod tests {
             Path::new("/config"),
             &runner,
             Path::new("/data"),
+            None,
             None,
         )
         .unwrap();
@@ -387,6 +451,7 @@ mod tests {
             Path::new("/config"),
             &runner,
             Path::new("/data"),
+            None,
             None,
         )
         .unwrap();
@@ -407,6 +472,69 @@ mod tests {
     }
 
     #[test]
+    fn focus_action_routes_local_notifications_through_the_helper() {
+        let runner = MockRunner::default();
+        let mut config = config(true, false);
+        config.idle_alerts.focus_action = true;
+        let helper = Path::new("/bin/agent-session-status");
+        deliver_with(
+            &[
+                session("one", SessionKind::Main, false),
+                session("two", SessionKind::Main, false),
+            ],
+            &config,
+            Path::new("/config"),
+            &runner,
+            Path::new("/data"),
+            None,
+            Some(helper),
+        )
+        .unwrap();
+        deliver_with(
+            &[session("remote", SessionKind::Main, true)],
+            &config,
+            Path::new("/config"),
+            &runner,
+            Path::new("/data"),
+            None,
+            Some(helper),
+        )
+        .unwrap();
+        let commands = runner.spawned.lock().unwrap();
+        assert_eq!(
+            commands[0][..7],
+            [
+                "/bin/agent-session-status",
+                "alert-action",
+                "--session",
+                "opencode:one",
+                "--session",
+                "opencode:two",
+                "--",
+            ]
+        );
+        assert_eq!(commands[0][7], "--app-name");
+        assert_eq!(commands[1][0], "notify-send");
+    }
+
+    #[test]
+    fn action_arguments_and_replies_map_to_sessions() {
+        let base = vec!["title".to_owned()];
+        assert_eq!(
+            action_notification_args(&base, &["one".into()]),
+            ["title", "--action=focus-0=Go to session"]
+        );
+        assert_eq!(
+            action_notification_args(&base, &["one".into(), "two".into()])[1..],
+            ["--action=focus-0=Go to one", "--action=focus-1=Go to two"]
+        );
+        assert_eq!(chosen_action("focus-1\n", 2), Some(1));
+        assert_eq!(chosen_action("focus-2\n", 2), None);
+        assert_eq!(chosen_action("", 2), None);
+        assert_eq!(chosen_action("other", 2), None);
+    }
+
+    #[test]
     fn batching_scope_and_subagent_policy_filter_before_delivery() {
         let runner = MockRunner::default();
         let mut config = config(true, false);
@@ -423,6 +551,7 @@ mod tests {
             &runner,
             Path::new("/data"),
             None,
+            None,
         )
         .unwrap();
         assert!(runner.spawned.lock().unwrap()[0][8].contains("remote"));
@@ -434,6 +563,7 @@ mod tests {
             Path::new("/config"),
             &runner,
             Path::new("/data"),
+            None,
             None,
         )
         .unwrap();
@@ -455,6 +585,7 @@ mod tests {
             &runner,
             Path::new("/data"),
             None,
+            None,
         )
         .unwrap();
         assert!(runner.spawned.lock().unwrap().is_empty());
@@ -475,6 +606,7 @@ mod tests {
                 &runner,
                 Path::new("/data"),
                 Some(&sound),
+                None,
             )
             .unwrap();
             assert!(runner.spawned.lock().unwrap().is_empty());
@@ -499,6 +631,7 @@ mod tests {
             &runner,
             Path::new("/data"),
             Some(&sound),
+            None,
         )
         .unwrap();
         assert_eq!(runner.spawned.lock().unwrap().len(), 1);
@@ -516,6 +649,7 @@ mod tests {
             &runner,
             Path::new("/data"),
             Some(&sound),
+            None,
         )
         .unwrap();
         let commands = runner.spawned.lock().unwrap();

@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 use anyhow::{Result, bail};
 use serde::Deserialize;
 
-use crate::model::{Provider, Session, SessionKind, State, Status, remote_session_key};
+use crate::model::{
+    Provider, Session, SessionKind, State, Status, normalize_endpoint, remote_session_key,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct Snapshot {
@@ -25,6 +27,8 @@ struct SnapshotSession {
     provider: Provider,
     status: Status,
     cwd: String,
+    #[serde(default)]
+    endpoint: Option<String>,
 }
 
 pub fn apply_snapshot_at(state: &mut State, snapshot: Snapshot, now: u64) -> Result<()> {
@@ -71,6 +75,12 @@ pub fn apply_snapshot_at(state: &mut State, snapshot: Snapshot, now: u64) -> Res
                         pid: None,
                         process_start: None,
                         updated_at: now,
+                        endpoint: remote
+                            .endpoint
+                            .as_deref()
+                            .map(normalize_endpoint)
+                            .transpose()
+                            .map_err(anyhow::Error::msg)?,
                     },
                 );
             }
@@ -109,6 +119,9 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
                     "session id for instance {:?} must not be empty",
                     instance.id
                 );
+            }
+            if let Some(endpoint) = &session.endpoint {
+                normalize_endpoint(endpoint).map_err(anyhow::Error::msg)?;
             }
             if !sessions.insert((session.provider, &session.id)) {
                 bail!(
@@ -212,6 +225,34 @@ mod tests {
     }
 
     #[test]
+    fn session_endpoints_are_stored_normalized_and_optional() {
+        let mut state = State::default();
+        apply_snapshot_at(
+            &mut state,
+            snapshot(json!({
+                "source": "bos", "ttl_seconds": 90,
+                "instances": [{"id": "vm", "sessions": [
+                    {"id":"a","provider":"opencode","status":"idle","cwd":"/a","endpoint":"http://127.0.0.1:24589/"},
+                    {"id":"b","provider":"opencode","status":"idle","cwd":"/b"}
+                ]}]
+            })),
+            1,
+        )
+        .unwrap();
+        let endpoint = |id: &str| {
+            state
+                .sessions
+                .values()
+                .find(|session| session.id == id)
+                .unwrap()
+                .endpoint
+                .clone()
+        };
+        assert_eq!(endpoint("a").as_deref(), Some("http://127.0.0.1:24589"));
+        assert_eq!(endpoint("b"), None);
+    }
+
+    #[test]
     fn rejects_invalid_and_duplicate_identities_without_mutating_state() {
         let cases = [
             (
@@ -233,6 +274,10 @@ mod tests {
             (
                 json!({"source":"x", "ttl_seconds":1, "instances":[{"id":"a","sessions":[{"id":"s","provider":"claude","status":"idle","cwd":"/"},{"id":"s","provider":"claude","status":"working","cwd":"/"}]}]}),
                 "duplicate session identity",
+            ),
+            (
+                json!({"source":"x", "ttl_seconds":1, "instances":[{"id":"a","sessions":[{"id":"s","provider":"claude","status":"idle","cwd":"/"},{"id":"t","provider":"claude","status":"idle","cwd":"/","endpoint":"127.0.0.1:1"}]}]}),
+                "invalid server URL",
             ),
         ];
 

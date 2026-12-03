@@ -18,6 +18,70 @@
     "expected": "working"
   },
   {
+    "provider": "opencode",
+    "session_key": "opencode:ses_oc2",
+    "event": {
+      "id": "evt_oc2_1",
+      "type": "session.created",
+      "location": { "directory": "/tmp/opencode2" },
+      "data": {
+        "sessionID": "ses_oc2",
+        "projectID": "project",
+        "location": { "directory": "/tmp/opencode2" },
+        "subpath": "",
+        "slug": "nimble-wolf",
+        "version": "2.4.2"
+      }
+    },
+    "expected": "idle"
+  },
+  {
+    "provider": "opencode",
+    "session_key": "opencode:ses_oc2",
+    "event": {
+      "id": "evt_oc2_2",
+      "type": "session.execution.started",
+      "location": { "directory": "/tmp/opencode2" },
+      "data": { "sessionID": "ses_oc2" }
+    },
+    "expected": "working"
+  },
+  {
+    "provider": "opencode",
+    "session_key": "opencode:ses_oc2",
+    "event": {
+      "id": "evt_oc2_3",
+      "type": "form.created",
+      "location": { "directory": "/tmp/opencode2" },
+      "data": {
+        "form": { "id": "frm_oc2", "sessionID": "ses_oc2", "title": "Q", "fields": [] }
+      }
+    },
+    "expected": "waiting"
+  },
+  {
+    "provider": "opencode",
+    "session_key": "opencode:ses_oc2",
+    "event": {
+      "id": "evt_oc2_4",
+      "type": "form.replied",
+      "location": { "directory": "/tmp/opencode2" },
+      "data": { "id": "frm_oc2", "sessionID": "ses_oc2", "answer": {} }
+    },
+    "expected": "working"
+  },
+  {
+    "provider": "opencode",
+    "session_key": "opencode:ses_oc2",
+    "event": {
+      "id": "evt_oc2_5",
+      "type": "session.execution.succeeded",
+      "location": { "directory": "/tmp/opencode2" },
+      "data": { "sessionID": "ses_oc2" }
+    },
+    "expected": "idle"
+  },
+  {
     "provider": "claude",
     "session_key": "claude:claude-1",
     "event": {

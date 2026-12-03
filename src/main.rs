@@ -1,7 +1,9 @@
 mod alert;
 mod assets;
+mod client;
 mod config;
 mod event;
+mod focus;
 mod model;
 mod process;
 mod render;
@@ -16,12 +18,15 @@ use std::str::FromStr;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
-use crate::alert::{deliver_loaded, synthetic_session};
+use crate::alert::{action_notification_args, deliver_loaded, synthetic_session, wait_for_action};
 use crate::assets::{foreground_color, provider_asset};
+use crate::client::{ClientReport, apply_client};
 use crate::config::LoadedConfig;
 use crate::event::apply_event;
-use crate::model::Provider;
-use crate::render::{OutputFormat, provider_status_color, render};
+use crate::focus::{Hyprland, focus_session, pick, session_by_key};
+use crate::model::{Provider, session_key};
+use crate::process::provider_process;
+use crate::render::{OutputFormat, provider_status_color, render, session_label};
 use crate::snapshot::{Snapshot, apply_snapshot_at};
 use crate::store::Store;
 
@@ -43,8 +48,38 @@ enum Command {
         #[arg(value_enum)]
         provider: ProviderArg,
     },
+    /// Record which sessions the calling client process shows, read as JSON from stdin.
+    Client {
+        #[arg(value_enum)]
+        provider: ProviderArg,
+    },
     /// Replace remote sessions from a source snapshot read from JSON stdin.
     Snapshot,
+    /// Bring the window showing a local session to the front.
+    Focus {
+        #[arg(value_enum)]
+        provider: ProviderArg,
+        session_id: String,
+    },
+    /// Focus the only visible local session, or choose one with the configured picker.
+    Pick {
+        #[arg(long, value_enum)]
+        provider: Option<ProviderArg>,
+        /// Pick among this source's sessions instead of local ones.
+        #[arg(long)]
+        source: Option<String>,
+        /// Resolve Emacs-hosted sessions to visible workspaces or perspectives.
+        #[arg(long, env = "AGENT_SESSION_STATUS_EMACS")]
+        emacs: bool,
+    },
+    /// Show an idle notification with focus actions (used internally by alerts).
+    #[command(hide = true)]
+    AlertAction {
+        #[arg(long = "session", required = true)]
+        sessions: Vec<String>,
+        #[arg(last = true, required = true)]
+        notify_args: Vec<String>,
+    },
     /// Render the current state once.
     Render {
         #[arg(long, value_enum, default_value_t = FormatArg::Ironbar)]
@@ -198,6 +233,81 @@ fn main() -> Result<()> {
                 Ok(())
             })?;
             deliver_ingestion_alerts(&transitions);
+        }
+        Command::Client { provider } => {
+            let provider = provider.into();
+            let mut input = String::new();
+            io::stdin()
+                .read_to_string(&mut input)
+                .context("failed to read client JSON from stdin")?;
+            let report =
+                serde_json::from_str::<ClientReport>(&input).context("invalid client JSON")?;
+            let identity = provider_process(provider)
+                .ok_or_else(|| anyhow::anyhow!("no {provider} client process found"))?;
+            let mut recorded = None;
+            store.update(|state, timestamp| {
+                recorded = apply_client(state, provider, identity, report, timestamp)?;
+                store.remove_orphaned_client_requests(state);
+                Ok(())
+            })?;
+            if let Some(client) = recorded {
+                println!("{}", store.client_request_path(&client).display());
+            }
+        }
+        Command::Focus {
+            provider,
+            session_id,
+        } => {
+            let state = store.load_and_prune()?;
+            let session = state
+                .sessions
+                .get(&session_key(provider.into(), &session_id))
+                .ok_or_else(|| anyhow::anyhow!("session {session_id} is not tracked"))?;
+            focus_session(&store, &state, session, &Hyprland)?;
+        }
+        Command::Pick {
+            provider,
+            source,
+            emacs,
+        } => {
+            let result = LoadedConfig::load().and_then(|loaded| {
+                pick(
+                    &store,
+                    provider.map(Into::into),
+                    source.as_deref(),
+                    emacs,
+                    &loaded.config.focus.picker,
+                    &Hyprland,
+                )
+            });
+            if let Err(error) = &result {
+                // Usually run from a bar click, where stderr is invisible.
+                let _ = std::process::Command::new("notify-send")
+                    .args(["--app-name", "agent-session-status", "Cannot focus session"])
+                    .arg(format!("{error:#}"))
+                    .status();
+            }
+            result?;
+        }
+        Command::AlertAction {
+            sessions,
+            notify_args,
+        } => {
+            let state = store.load_and_prune()?;
+            let labels: Vec<String> = sessions
+                .iter()
+                .map(|key| {
+                    session_by_key(&state, key)
+                        .map(|session| session_label(session).to_owned())
+                        .unwrap_or_else(|_| key.clone())
+                })
+                .collect();
+            let args = action_notification_args(&notify_args, &labels);
+            if let Some(index) = wait_for_action(&args)? {
+                let state = store.load_and_prune()?;
+                let session = session_by_key(&state, &sessions[index])?;
+                focus_session(&store, &state, session, &Hyprland)?;
+            }
         }
         Command::Snapshot => {
             let mut input = String::new();

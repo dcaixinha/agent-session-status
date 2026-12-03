@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-visible changes below using Keep a Changelog categories. -->
 
+### Added
+
+- `agent-session-status event opencode` accepts OpenCode 2 events (`data` payloads with a top-level `location`), including `session.moved`, `session.execution.started|succeeded|failed|interrupted`, and `form.created|replied|cancelled`. Pending forms make a session `waiting`, as questions did. Forms for the non-session `global` ID are ignored. OpenCode 1 payloads are still accepted.
+- The OpenCode plugin fills in missing session directories. When an event arrives for a session whose creation it did not see, it looks the session up once and forwards its directory and parent, so sessions that existed before the plugin loaded get a location and stay attached to their parent.
+- An OpenCode 2 TUI part (`tui.ts`) and `agent-session-status client <PROVIDER>`. Each terminal client reports which sessions it shows, so Hyprland workspace and Emacs labels follow the client's terminal or Emacs buffer instead of the shared server.
+- `agent-session-status focus <PROVIDER> <SESSION_ID>` and `agent-session-status pick`. They focus a session's Hyprland window (Lua dispatcher syntax with a classic fallback). For Emacs they raise the frame and buffer, switching `persp-mode` perspective if needed. OpenCode 2 clients switch their tab to the session. `pick` lists sessions in the `focus.picker` argv (default `fuzzel --dmenu`), and the Waybar and Ironbar examples run it on click.
+- Snapshot sessions accept an optional `endpoint`: a local URL where the session's server is reachable, such as an SSH tunnel. The OpenCode TUI part reports the `--server` URL it is connected to, so a remote session is located and focused through the local TUI connected to its endpoint. `pick --source SOURCE` picks among a source's sessions and marks those not open locally.
+- `idle_alerts.focus_action` (default `false`): idle notifications for local sessions get a "Go to session" action that focuses the session.
+
+### Changed
+
+- **Upgrading requires relinking the OpenCode plugin.** The plugin moved from `integrations/opencode/agent-session-status.ts` to the directory `integrations/opencode/agent-session-status/`, and neither pacman nor the release can update links in your home directory. Until you relink, the old link dangles, OpenCode loads no agent-session-status plugin, and the OpenCode bar module stays empty without an error. With a checkout, rerun `./install.sh`. With the AUR package, run:
+
+  ```sh
+  plugins="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"
+  [ -L "$plugins/agent-session-status.ts" ] && rm "$plugins/agent-session-status.ts"
+  ln -s /usr/share/agent-session-status/integrations/opencode/agent-session-status \
+    "$plugins/agent-session-status"
+  ```
+
+  Then restart the OpenCode server (`opencode service restart`) and your OpenCode TUIs. Do not keep both links: OpenCode would load the plugin twice and forward every event twice.
+- Ported the OpenCode plugin to the OpenCode 2 plugin API (`@opencode/plugin`, `setup` with `ctx.event.subscribe`), tested with OpenCode 2.4.2. It is now a plugin directory, `integrations/opencode/agent-session-status/` with `index.ts` and `tui.ts`, linked as `~/.config/opencode/plugins/agent-session-status`. `install.sh` replaces the old `agent-session-status.ts` link; AUR users re-link by hand (see README). It forwards each event once, even though OpenCode 2 starts one plugin instance per loaded location.
+- Sessions without a known directory are labelled by session ID instead of `?` in `details` and `popup` output.
+
+### Fixed
+
+- Claude Code and Codex sessions first seen after they started now get their directory from later events. Previously only `SessionStart` and a few request events recorded it, so a session whose start was missed, for example because Codex hooks were not yet trusted, showed no project.
+
+### Removed
+
+- Dropped the OpenCode 1 plugin. OpenCode 2 does not run V1 plugins, and the new plugin does not load in OpenCode 1; OpenCode 1 users should stay on 0.1.3.
+
 ## [0.1.3] - 2026-10-05
 
 
