@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-visible changes below using Keep a Changelog categories. -->
 
+## [0.2.0] - 2026-12-03
+
+
 ### Added
 
 - `agent-session-status event opencode` accepts OpenCode 2 events (`data` payloads with a top-level `location`), including `session.moved`, `session.execution.started|succeeded|failed|interrupted`, and `form.created|replied|cancelled`. Pending forms make a session `waiting`, as questions did. Forms for the non-session `global` ID are ignored. OpenCode 1 payloads are still accepted.
@@ -87,7 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Collision-safe remote identities, strict snapshot validation, escaped untrusted Pango content, private state and tint caches, and atomic cache writes.
 
-[Unreleased]: https://github.com/dcaixinha/agent-session-status/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/dcaixinha/agent-session-status/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/dcaixinha/agent-session-status/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/dcaixinha/agent-session-status/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/dcaixinha/agent-session-status/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/dcaixinha/agent-session-status/compare/v0.1.0...v0.1.1
