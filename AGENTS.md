@@ -21,7 +21,7 @@
 
 - Status priority is `waiting > working > idle`. A nonempty pending set always makes effective status `waiting`.
 - Session keys must isolate provider identities. Remote keys must also isolate source and instance without delimiter collisions.
-- Main sessions remain visible while idle. Idle subagents are hidden; active subagents render as `+N` and are removed with their root where lifecycle data permits.
+- Main sessions remain visible while idle, except idle local OpenCode sessions that no client shows (their shared server outlives their terminals). `State::is_visible` is the single visibility rule for every output, `active`, and `pick`. Idle subagents are hidden; active subagents render as `+N` and are removed with their root where lifecycle data permits.
 - Provider aggregation uses effective states. Uniform main sessions render `(N)`; mixed main sessions render the count at the displayed highest main state over total. Active subagents can raise segment color priority but must not replace an existing main-session display state.
 - Waybar output is one compact JSON object per physical line. Its primary class is the highest effective visible state; `mixed` describes differing visible main states, and `empty` keeps a watcher alive without visible text.
 - The store must remain lock-protected and atomic. Preserve read/prune/update/prune/write ordering and compute alerts only from sessions present in both transaction states.

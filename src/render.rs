@@ -123,24 +123,19 @@ const fn status_class(status: Status) -> &'static str {
 }
 
 pub fn provider_status_color(state: &State, provider: Provider) -> String {
-    let status = state
-        .sessions
-        .values()
-        .filter(|session| session.provider == provider && session.kind == SessionKind::Main)
-        .map(|session| session.effective_status())
-        .max_by_key(|status| status.priority())
-        .or_else(|| {
-            state
-                .sessions
-                .values()
-                .filter(|session| {
-                    session.provider == provider
-                        && session.kind == SessionKind::Agent
-                        && session.effective_status() != Status::Idle
-                })
-                .map(|session| session.effective_status())
-                .max_by_key(|status| status.priority())
-        })
+    let visible: Vec<_> = visible_sessions(state)
+        .into_iter()
+        .filter(|session| session.provider == provider)
+        .collect();
+    let highest = |kind: SessionKind| {
+        visible
+            .iter()
+            .filter(|session| session.kind == kind)
+            .map(|session| session.effective_status())
+            .max_by_key(|status| status.priority())
+    };
+    let status = highest(SessionKind::Main)
+        .or_else(|| highest(SessionKind::Agent))
         .unwrap_or(Status::Idle);
 
     Colors::from_env().for_status(status).to_owned()
@@ -150,13 +145,12 @@ fn render_ironbar(state: &State, show_provider: bool) -> String {
     let colors = Colors::from_env();
     let display = DisplayConfig::from_env();
     let mut providers: BTreeMap<Provider, (Vec<Status>, Vec<Status>)> = BTreeMap::new();
-    for session in state.sessions.values() {
+    for session in visible_sessions(state) {
         let status = session.effective_status();
         let entry = providers.entry(session.provider).or_default();
         match session.kind {
             SessionKind::Main => entry.0.push(status),
-            SessionKind::Agent if status != Status::Idle => entry.1.push(status),
-            SessionKind::Agent => {}
+            SessionKind::Agent => entry.1.push(status),
         }
     }
 
@@ -232,12 +226,8 @@ fn render_ironbar(state: &State, show_provider: bool) -> String {
 }
 
 fn render_source_group(state: &State, source: &str) -> String {
-    let statuses: Vec<_> = state
-        .sessions
-        .values()
-        .filter(|session| {
-            session.kind == SessionKind::Main || session.effective_status() != Status::Idle
-        })
+    let statuses: Vec<_> = visible_sessions(state)
+        .into_iter()
         .map(|session| session.effective_status())
         .collect();
     let Some(highest) = statuses
@@ -415,9 +405,7 @@ pub(crate) fn visible_sessions(state: &State) -> Vec<&crate::model::Session> {
     state
         .sessions
         .values()
-        .filter(|session| {
-            session.kind == SessionKind::Main || session.effective_status() != Status::Idle
-        })
+        .filter(|session| state.is_visible(session))
         .collect()
 }
 
@@ -536,7 +524,7 @@ fn env_icon(state: &str, default: &str) -> String {
 mod tests {
     use std::collections::BTreeSet;
 
-    use crate::model::session_key;
+    use crate::model::{Client, session_key};
 
     use super::*;
 
@@ -560,6 +548,28 @@ mod tests {
         }
     }
 
+    /// Local OpenCode sessions count as open only while a client shows them.
+    fn shown_by_a_client(state: &mut State) {
+        let sessions = state
+            .sessions
+            .values()
+            .filter(|session| session.provider == Provider::OpenCode && !session.is_remote())
+            .map(|session| session.id.clone())
+            .collect();
+        state.clients.insert(
+            "opencode:1".to_owned(),
+            Client {
+                provider: Provider::OpenCode,
+                pid: 1,
+                process_start: 1,
+                active: None,
+                sessions,
+                updated_at: 0,
+                server: None,
+            },
+        );
+    }
+
     #[test]
     fn sessions_without_a_directory_are_labelled_by_id() {
         let mut state = State::default();
@@ -574,6 +584,7 @@ mod tests {
             .sessions
             .insert(session_key(Provider::OpenCode, "ses_<id>"), unknown);
 
+        shown_by_a_client(&mut state);
         assert_eq!(render_details(&state, false), "OC: idle - ses_&lt;id&gt;");
         assert!(
             render_popup(&state, false, false)
@@ -648,6 +659,7 @@ mod tests {
             session_key(Provider::OpenCode, "two"),
             session(Provider::OpenCode, "two", SessionKind::Main, Status::Idle),
         );
+        shown_by_a_client(&mut state);
 
         assert!(
             render_ironbar(&state, true).contains(
@@ -719,6 +731,7 @@ mod tests {
             session_key(Provider::OpenCode, "one"),
             session(Provider::OpenCode, "one", SessionKind::Main, Status::Idle),
         );
+        shown_by_a_client(&mut state);
 
         let output = render_ironbar(&state, false);
         assert!(!output.contains("OC"));
@@ -822,7 +835,7 @@ mod tests {
             Status::Working,
         );
         waiting_agent.pending.insert("question:one".to_owned());
-        let state = State {
+        let mut state = State {
             sessions: [
                 ("working".to_owned(), working),
                 ("idle".to_owned(), idle),
@@ -832,6 +845,7 @@ mod tests {
             .collect(),
             ..Default::default()
         };
+        shown_by_a_client(&mut state);
 
         let output = render(
             &state,

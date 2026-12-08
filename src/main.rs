@@ -365,8 +365,7 @@ fn main() -> Result<()> {
                     && source
                         .as_ref()
                         .is_none_or(|source| session.source == *source)
-                    && (session.kind == crate::model::SessionKind::Main
-                        || session.effective_status() != crate::model::Status::Idle)
+                    && state.is_visible(session)
             });
             if !active {
                 bail!("no active sessions");

@@ -18,7 +18,7 @@ Live OpenCode, Claude Code, and Codex session state for Ironbar and Waybar. Prov
 - Event-driven local updates for multiple simultaneous sessions and subagents.
 - Clear priority: `waiting > working > idle`. Any pending permission, question, or elicitation makes a session effectively `waiting`, regardless of its stored status.
 - Compact aggregation: `(N)` means all `N` visible main sessions share the displayed state; `(highest/N)` means the numerator is the number in the highest displayed state out of `N` main sessions; `+N` counts non-idle subagents.
-- Main sessions remain visible while idle. Subagents are visible only while working or waiting.
+- Main sessions remain visible while idle. Subagents are visible only while working or waiting. Local OpenCode 2 sessions live in a shared server that outlives their terminals, so an idle one is visible only while a terminal client shows it.
 - Ironbar popups and Waybar tooltips with project paths and optional Hyprland workspace labels.
 - Theme-aware OpenCode images, user-supplied provider images, configurable status glyphs and colors, optional local SVG tinting, and grouped remote sources.
 - Opt-in desktop and audio alerts for exact transitions to idle.
@@ -579,6 +579,7 @@ flowchart LR
 | `agent-session-status: command not found` | Put `~/.local/bin` on the provider CLI's and status bar's inherited `PATH`; confirm the installer symlink target still exists. |
 | Provider never appears | Confirm its integration was merged and the session restarted; run `render --format json --provider ... --source local`. |
 | `active` says no sessions but JSON has an idle subagent | Idle subagents are intentionally not visible or active. Main sessions remain active while idle. |
+| An idle OpenCode session is in the JSON but not on the bar | Idle local OpenCode 2 sessions are shown only while a TUI client shows them, so closing its terminal hides the session. Reopening it in any TUI shows it again; a working or waiting session stays visible without a client. |
 | A session remains waiting | Pending input overrides stored status. Confirm the provider emits a matching reply/result; Codex coverage clears approvals only on a later lifecycle event. |
 | Wrong provider image theme | Inspect the canonical target filename of `IRONBAR_CSS`; set `AGENT_SESSION_STATUS_THEME` explicitly if it does not contain `dark`, and check theme-specific asset overrides. |
 | Custom provider image is missing | Use an absolute `AGENT_SESSION_STATUS_ASSET_<PROVIDER>` path, or install the conventional filename in an XDG data directory. Claude and Codex images are not bundled. |

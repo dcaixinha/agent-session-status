@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-visible changes below using Keep a Changelog categories. -->
 
+### Fixed
+
+- Closing an OpenCode terminal now removes its session from the bar. OpenCode 2 sessions live in a shared server that keeps running, so an idle local OpenCode session is now shown only while a TUI client shows it; it reappears when reopened, and a working or waiting session stays visible until it goes idle.
+
 ## [0.2.0] - 2026-12-03
 
 

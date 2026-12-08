@@ -438,18 +438,35 @@ mod tests {
         state
             .sessions
             .insert(session_key(Provider::OpenCode, "agent"), idle_agent);
-        state.clients.insert(
-            "opencode:7".into(),
-            Client {
-                provider: Provider::OpenCode,
-                pid: 7,
-                process_start: 1,
-                active: Some("b".into()),
-                sessions: ["b".to_owned()].into(),
-                updated_at: 1,
-                server: None,
-            },
+        // Closed terminals: idle sessions no client shows are not listed,
+        // while one still working is.
+        state.sessions.insert(
+            session_key(Provider::OpenCode, "e-closed"),
+            session("e-closed", None),
         );
+        let mut busy = session("f-busy", None);
+        busy.status = Status::Working;
+        state
+            .sessions
+            .insert(session_key(Provider::OpenCode, "f-busy"), busy);
+        for (pid, active, shown) in [
+            (1, "a", &["a", "d"][..]),
+            (7, "b", &["b"]),
+            (9, "c", &["c"]),
+        ] {
+            state.clients.insert(
+                format!("opencode:{pid}"),
+                Client {
+                    provider: Provider::OpenCode,
+                    pid,
+                    process_start: 1,
+                    active: Some(active.into()),
+                    sessions: shown.iter().map(|id| (*id).to_owned()).collect(),
+                    updated_at: 1,
+                    server: None,
+                },
+            );
+        }
         let locations = BTreeMap::from([
             (1, SessionLocation::Wayland("2".into())),
             (2, SessionLocation::Wayland("server".into())),
@@ -467,6 +484,7 @@ mod tests {
                 "OC b · idle · Emacs ~/work",
                 "OC c · idle",
                 "OC a · idle · workspace 2 · d",
+                "OC f-busy · working",
             ]
         );
         assert!(pick_rows(&state, Some(Provider::Claude), None, &locations).is_empty());
@@ -507,6 +525,18 @@ mod tests {
         state.sessions.insert(
             session_key(Provider::OpenCode, "local"),
             session("local", Some(1)),
+        );
+        state.clients.insert(
+            "opencode:1".into(),
+            Client {
+                provider: Provider::OpenCode,
+                pid: 1,
+                process_start: 1,
+                active: Some("local".into()),
+                sessions: ["local".to_owned()].into(),
+                updated_at: 1,
+                server: None,
+            },
         );
         state.clients.insert(
             "opencode:7".into(),

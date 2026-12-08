@@ -185,6 +185,20 @@ impl State {
             })
     }
 
+    /// Whether a session appears in bar output: main sessions while open and
+    /// subagents while active. A local OpenCode session lives in a shared
+    /// server that outlives its terminals, so it counts as open only while a
+    /// client shows it, or while it is working or waiting.
+    pub fn is_visible(&self, session: &Session) -> bool {
+        if session.effective_status() != Status::Idle {
+            return true;
+        }
+        session.kind == SessionKind::Main
+            && (session.provider != Provider::OpenCode
+                || session.is_remote()
+                || self.viewer(session).is_some())
+    }
+
     /// The process whose window shows a session: its viewing client when
     /// known, otherwise the session's own process.
     pub fn display_pid(&self, session: &Session) -> Option<u32> {
@@ -339,6 +353,37 @@ mod tests {
 
         remote.endpoint = Some("http://127.0.0.1:24888".into());
         assert_eq!(state.display_pid(&remote), None);
+    }
+
+    #[test]
+    fn idle_local_opencode_sessions_are_visible_only_while_a_client_shows_them() {
+        let mut state = State::default();
+        let closed = session("closed", "closed", Some(9));
+        assert!(!state.is_visible(&closed));
+
+        let mut working = closed.clone();
+        working.status = Status::Working;
+        assert!(state.is_visible(&working));
+        let mut waiting = closed.clone();
+        waiting.pending.insert("question:1".into());
+        assert!(state.is_visible(&waiting));
+
+        let mut claude = closed.clone();
+        claude.provider = Provider::Claude;
+        assert!(state.is_visible(&claude));
+        let mut remote = closed.clone();
+        remote.source = "relay".into();
+        remote.expires_at = Some(100);
+        assert!(state.is_visible(&remote));
+        let mut idle_agent = claude.clone();
+        idle_agent.kind = SessionKind::Agent;
+        assert!(!state.is_visible(&idle_agent));
+
+        state.clients.insert(
+            "opencode:1".into(),
+            client(1, Some("closed"), &["closed"], 1),
+        );
+        assert!(state.is_visible(&closed));
     }
 
     #[test]
